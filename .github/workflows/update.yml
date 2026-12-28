@@ -1,0 +1,24 @@
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+Write-Host 'Installerer Fearnpulse ukesovervaaking...' -ForegroundColor Cyan
+try {
+    $python = (& py -3 -c 'import sys; print(sys.executable)' 2>$null).Trim()
+    if (-not $python) { throw 'Python 3 mangler' }
+} catch {
+    Write-Host 'Installer Python fra python.org foerst, og kontroller at py -3 virker.' -ForegroundColor Red
+    exit 1
+}
+& $python -m pip install --user playwright
+if ($LASTEXITCODE -ne 0) { throw 'Playwright kunne ikke installeres' }
+& $python -m playwright install chromium
+if ($LASTEXITCODE -ne 0) { throw 'Chromium kunne ikke installeres' }
+$script = Join-Path $PSScriptRoot 'fearnpulse_uke.py'
+$action = New-ScheduledTaskAction -Execute $python -Argument ('"' + $script + '"') -WorkingDirectory $PSScriptRoot
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Wednesday -At '18:00'
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+Register-ScheduledTask -TaskName 'Fearnpulse ukesrapport' -Action $action -Trigger $trigger -Settings $settings -Description 'Henter Fearnpulse fraktrater hver onsdag kl 18' -Force | Out-Null
+Write-Host 'Lagt til oppgave: onsdag klokken 18:00.' -ForegroundColor Green
+Write-Host 'Kjoerer en foerste test naa...'
+& $python $script
+Write-Host 'Trykk Enter for aa avslutte.'
+Read-Host
