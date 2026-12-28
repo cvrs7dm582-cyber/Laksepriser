@@ -1,35 +1,87 @@
-"""Hent siste publiserte uketall fra SalmonPrices og oppdater data.json."""
-import json, re, urllib.request
-from datetime import date
+"""Oppdater data.json med SSB tabell 03024 (fersk oppdrettslaks).
+Kun standardbiblioteket; brukes av eksisterende GitHub Actions update.yml.
+"""
+import json
+import math
+import re
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.request import Request, urlopen
 
-URL = 'https://www.salmonprices.com/norway.html'
-req = urllib.request.Request(URL, headers={'User-Agent':'Mozilla/5.0 (compatible; WeeklySalmonDashboard/1.0)'})
-with urllib.request.urlopen(req, timeout=30) as response:
-    html = response.read().decode('utf-8', errors='replace')
-from html import unescape
-text = unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'<(script|style)\b[^>]*>.*?</\1>', ' ', html, flags=re.S|re.I)))
-text = re.sub(r'\s+', ' ', text)
+API = 'https://data.ssb.no/api/v0/no/table/03024/'
+OUTPUT = Path(__file__).with_name('data.json')
 
-def find(pattern, label):
-    m = re.search(pattern, text, re.I)
-    if not m:
-        raise ValueError('Fant ikke '+label+' på kildesiden. Beholder forrige datafil.')
-    return m
 
-def num(s):
-    return float(s.replace(',','').replace('−','-'))
+def request_json(url, payload=None):
+    body = json.dumps(payload).encode('utf-8') if payload is not None else None
+    headers = {'Accept': 'application/json', 'User-Agent': 'Laksepriser-GitHub-Pages/1.0'}
+    if body is not None:
+        headers['Content-Type'] = 'application/json'
+    with urlopen(Request(url, data=body, headers=headers), timeout=45) as response:
+        return json.load(response)
 
-m = find(r'Week\s+(\d{1,2})\s*[·,]\s*\d+\s+\w+\s*[–-]\s*\d+\s+\w+\s+(20\d\d)', 'uke/år')
-week, year = int(m[1]), int(m[2])
-p = find(r'Fresh whole export price\s*[·•]?\s*FOB\s*([\d,.]+)\s*NOK/kg\s*[▼▲]?\s*([+−-]?\d+(?:\.\d+)?)%\s*W/W', 'ferskpris')
-v = find(r'Export volume\s*([\d,]+)\s*tonnes\s*[▼▲]?\s*([+−-]?\d+(?:\.\d+)?)%\s*W/W', 'eksportvolum')
-path = Path(__file__).with_name('data.json')
-old = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-key = f'{year}-W{week:02d}'
-history = [x for x in old.get('history',[]) if x.get('week') != key]
-history.append({'week':key,'price':num(p[1])})
-history.sort(key=lambda x:x['week'])
-new = {'week':week,'year':year,'price':num(p[1]),'change':num(p[2]),'volume':int(v[1].replace(',','')),'volumeChange':num(v[2]),'updated':date.today().isoformat(),'history':history[-260:]}
-path.write_text(json.dumps(new,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-print('Oppdatert', key)
+
+def decode(dataset):
+    # JSON-stat2: dimensjonene kan ha ulik rekkefolge. Bruk id og size.
+    obj = dataset.get('dataset', dataset)
+    ids = obj['id']
+    sizes = obj['size']
+    dimensions = obj['dimension']
+    values = obj['value']
+    if not isinstance(values, list):
+        raise ValueError('SSB svarte ikke med en verdiliste')
+    def position(dim, code):
+        idx = dimensions[dim]['category']['index']
+        if isinstance(idx, dict):
+            return idx[code]
+        return idx.index(code)
+    def get(codes):
+        offset = 0
+        for name, size in zip(ids, sizes):
+            offset = offset * size + position(name, codes[name])
+        return values[offset]
+    weeks = list(dimensions['Tid']['category']['index'])
+    weeks = sorted((w for w in weeks if re.fullmatch(r'\d{4}U\d{2}', w)))
+    records = []
+    for week in weeks:
+        price = get({'VareGrupper2':'01','ContentsCode':'Kilopris','Tid':week})
+        volume = get({'VareGrupper2':'01','ContentsCode':'Vekt','Tid':week})
+        if price is None or volume is None:
+            continue
+        price, volume = float(price), float(volume)
+        if not math.isfinite(price) or not math.isfinite(volume) or price <= 0 or volume < 0:
+            continue
+        records.append({'week':week.replace('U','-W'), 'price':round(price, 2), 'volume':round(volume)})
+    if len(records) < 2:
+        raise ValueError('SSB ga for faa gyldige uker til aa beregne endring')
+    return records
+
+
+def main():
+    metadata = request_json(API)
+    timevar = next(v for v in metadata['variables'] if v['code'] == 'Tid')
+    weeks = sorted(w for w in timevar['values'] if re.fullmatch(r'\d{4}U\d{2}', w))[-104:]
+    if len(weeks) < 2:
+        raise ValueError('SSB returnerte ikke nok uker')
+    payload = {'query': [
+        {'code':'VareGrupper2','selection':{'filter':'item','values':['01']}},
+        {'code':'ContentsCode','selection':{'filter':'item','values':['Vekt','Kilopris']}},
+        {'code':'Tid','selection':{'filter':'item','values':weeks}}
+    ], 'response':{'format':'json-stat2'}}
+    records = decode(request_json(API, payload))
+    last, prev = records[-1], records[-2]
+    pct = lambda a, b: round((a / b - 1) * 100, 1) if b else 0.0
+    year, week = map(int, last['week'].split('-W'))
+    result = {
+        'week':week, 'year':year, 'price':last['price'],
+        'change':pct(last['price'],prev['price']),
+        'volume':last['volume'], 'volumeChange':pct(last['volume'],prev['volume']),
+        'updated':datetime.now(timezone.utc).date().isoformat(),
+        'source':'SSB tabell 03024',
+        'history':[{'week':r['week'],'price':r['price']} for r in records[-104:]]
+    }
+    OUTPUT.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+    print('SSB oppdatert:',last['week'],last['price'],'NOK/kg')
+
+if __name__ == '__main__':
+    main()
