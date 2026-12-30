@@ -1,17 +1,13 @@
 {
-  "week": 51,
+  "week": 52,
   "year": 2026,
-  "price": 80.81,
-  "change": -4.2,
-  "volume": 27430,
-  "volumeChange": -3.4,
-  "updated": "2026-12-28",
+  "price": 89.85,
+  "change": 11.2,
+  "volume": 15344,
+  "volumeChange": -44.1,
+  "updated": "2026-12-30",
   "source": "SSB tabell 03024",
   "history": [
-    {
-      "week": "2024-W52",
-      "price": 111.82
-    },
     {
       "week": "2025-W01",
       "price": 125.36
@@ -423,6 +419,10 @@
     {
       "week": "2026-W51",
       "price": 80.81
+    },
+    {
+      "week": "2026-W52",
+      "price": 89.85
     }
   ]
 }
